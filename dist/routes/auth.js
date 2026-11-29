@@ -7,6 +7,30 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import jwt from 'jsonwebtoken';
 export const DEFAULT_REFRESH_COOKIE_NAME = 'ddk_refresh';
 export const DEFAULT_REFRESH_MAX_AGE = 60 * 60 * 24 * 365; // 365 days
+function isValidReturnTo(raw, isProduction) {
+    if (!raw || /[\r\n\0]/.test(raw))
+        return false;
+    // Allow relative paths starting with '/' (but not protocol-relative '//' or '/\')
+    if (raw.startsWith('/')) {
+        return !raw.startsWith('//') && !raw.startsWith('/\\');
+    }
+    try {
+        const url = new URL(raw);
+        if (url.username || url.password)
+            return false;
+        const host = url.hostname.toLowerCase();
+        if (url.protocol === 'https:') {
+            return host === 'dodekatloi.com' || host.endsWith('.dodekatloi.com');
+        }
+        if (!isProduction && url.protocol === 'http:') {
+            return host === 'localhost' || host === '127.0.0.1';
+        }
+        return false;
+    }
+    catch {
+        return false;
+    }
+}
 /**
  * Create auth routes that proxy to Hub
  *
@@ -35,7 +59,7 @@ export const DEFAULT_REFRESH_MAX_AGE = 60 * 60 * 24 * 365; // 365 days
  */
 export function createAuthRoutes(config) {
     const { jwtSecret, hubPublicUrl, selfUrl, frontendUrl, isProduction = process.env.NODE_ENV === 'production', cookieMaxAge = 60 * 60 * 24 * 7, // 7 days
-    cookieDomain, hubInternalUrl, hubSecret, refreshCookieName = DEFAULT_REFRESH_COOKIE_NAME, refreshCookieMaxAge = DEFAULT_REFRESH_MAX_AGE, refreshTimeoutMs = 5000, fetchFn = globalThis.fetch, } = config;
+    cookieDomain, hubInternalUrl, hubSecret, refreshCookieName = DEFAULT_REFRESH_COOKIE_NAME, refreshCookieMaxAge = DEFAULT_REFRESH_MAX_AGE, refreshTimeoutMs = 5000, fetchFn = globalThis.fetch, ownerUserId, } = config;
     // Validate config at creation time (fail fast)
     if (!jwtSecret) {
         throw new Error('AuthRoutes: jwtSecret is required');
@@ -110,6 +134,9 @@ export function createAuthRoutes(config) {
             catch {
                 return { ok: false, reason: 'error' };
             }
+            if (verifiedUser.token_use === 'agent' || (ownerUserId && verifiedUser.id !== ownerUserId)) {
+                return { ok: false, reason: 'error' };
+            }
             const accessMaxAge = typeof data.expiresIn === 'number' && data.expiresIn > 0
                 ? data.expiresIn
                 : 60 * 60 * 24;
@@ -156,6 +183,15 @@ export function createAuthRoutes(config) {
                 const user = jwt.verify(token, jwtSecret, {
                     algorithms: ['HS256'],
                 });
+                // SECURITY: Agent tokens are never valid user sessions, and single-user
+                // services may restrict admission via ownerUserId.
+                if (user.token_use === 'agent' || (ownerUserId && user.id !== ownerUserId)) {
+                    return c.json({
+                        authenticated: false,
+                        user: null,
+                        loginUrl,
+                    });
+                }
                 return c.json({ authenticated: true, user });
             }
             catch {
@@ -206,7 +242,10 @@ export function createAuthRoutes(config) {
      * Accepts optional returnTo query param for post-login redirect
      */
     app.get('/login', (c) => {
-        const returnTo = c.req.query('returnTo') || callbackUrl;
+        const requestedReturnTo = c.req.query('returnTo');
+        const returnTo = requestedReturnTo && isValidReturnTo(requestedReturnTo, isProduction)
+            ? requestedReturnTo
+            : callbackUrl;
         return c.redirect(`${hubAuthUrl}?returnTo=${encodeURIComponent(returnTo)}`);
     });
     /**
@@ -225,9 +264,12 @@ export function createAuthRoutes(config) {
             return c.redirect(`${frontendUrl}?error=no_token`);
         }
         try {
-            jwt.verify(token, jwtSecret, {
+            const decoded = jwt.verify(token, jwtSecret, {
                 algorithms: ['HS256'],
             });
+            if (decoded.token_use === 'agent' || (ownerUserId && decoded.id !== ownerUserId)) {
+                return c.redirect(`${frontendUrl}?error=invalid_token`);
+            }
             // Refresh local cookie
             setCookie(c, 'auth_token', token, {
                 httpOnly: true,

@@ -209,3 +209,76 @@ test('POST /logout notifies Hub internal revoke and clears both cookies', async 
   assert.ok(cleared.some((c) => c.startsWith('auth_token=;') && c.includes('Max-Age=0')));
   assert.ok(cleared.some((c) => c.startsWith('ddk_refresh=;') && c.includes('Max-Age=0') && c.includes('Path=/api/auth')));
 });
+
+test('GET /me rejects agent tokens and enforces optional ownerUserId', async () => {
+  const agentToken = jwt.sign({ ...USER, token_use: 'agent', aud: 'memoriam' }, SECRET, { algorithm: 'HS256' });
+  const otherToken = jwt.sign({ id: 'other-2', email: 'other@example.com', name: 'Other' }, SECRET, { algorithm: 'HS256' });
+
+  // Without ownerUserId: agent token rejected, other user admitted
+  const openApp = build();
+  const agentRes = await openApp.request('/api/auth/me', cookie(agentToken));
+  assert.equal((await agentRes.json()).authenticated, false);
+  const otherOpenRes = await openApp.request('/api/auth/me', cookie(otherToken));
+  assert.equal((await otherOpenRes.json()).authenticated, true);
+
+  // With ownerUserId: only owner admitted; agent and non-owner rejected
+  const ownerApp = new Hono();
+  ownerApp.route('/api/auth', createAuthRoutes({
+    jwtSecret: SECRET,
+    hubPublicUrl: 'https://hub.example.com',
+    selfUrl: 'https://api.example.com',
+    frontendUrl: 'https://app.example.com',
+    ownerUserId: 'owner-1',
+  }));
+  assert.equal((await (await ownerApp.request('/api/auth/me', cookie(sign()))).json()).authenticated, true);
+  assert.equal((await (await ownerApp.request('/api/auth/me', cookie(otherToken))).json()).authenticated, false);
+  assert.equal((await (await ownerApp.request('/api/auth/me', cookie(agentToken))).json()).authenticated, false);
+});
+
+test('GET /login validates returnTo and drops invalid values', async () => {
+  const fallback = encodeURIComponent('https://api.example.com/api/auth/callback');
+  const prodApp = build();
+
+  // Allowed in production: relative path, dodekatloi.com, *.dodekatloi.com
+  for (const good of ['/dashboard?tab=1', 'https://dodekatloi.com/home', 'https://auri.dodekatloi.com/api/auth/callback']) {
+    const res = await prodApp.request(`/api/auth/login?returnTo=${encodeURIComponent(good)}`);
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get('location'), `https://hub.example.com/api/auth/google?returnTo=${encodeURIComponent(good)}`);
+  }
+
+  // Rejected in production: protocol-relative, backslash, external host, suffix lookalike, non-https, localhost
+  for (const bad of [
+    '//evil.com/phish',
+    '/\\evil.com/phish',
+    'https://evil.com/phish',
+    'https://evil-dodekatloi.com/',
+    'http://dodekatloi.com/',
+    'javascript:alert(1)',
+    'http://localhost:6301/dashboard',
+    'http://127.0.0.1:6300/api/auth/callback',
+  ]) {
+    const res = await prodApp.request(`/api/auth/login?returnTo=${encodeURIComponent(bad)}`);
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get('location'), `https://hub.example.com/api/auth/google?returnTo=${fallback}`, `should drop ${bad}`);
+  }
+
+  // Non-production allows http://localhost and http://127.0.0.1
+  const devApp = new Hono();
+  devApp.route('/api/auth', createAuthRoutes({
+    jwtSecret: SECRET,
+    hubPublicUrl: 'http://localhost:6100',
+    selfUrl: 'http://localhost:6300',
+    frontendUrl: 'http://localhost:6301',
+    isProduction: false,
+  }));
+  for (const goodDev of ['http://localhost:6301/overview', 'http://127.0.0.1:6300/api/auth/callback']) {
+    const res = await devApp.request(`/api/auth/login?returnTo=${encodeURIComponent(goodDev)}`);
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get('location'), `http://localhost:6100/api/auth/google?returnTo=${encodeURIComponent(goodDev)}`);
+  }
+  const badDev = await devApp.request(`/api/auth/login?returnTo=${encodeURIComponent('http://evil.com/')}`);
+  assert.equal(
+    badDev.headers.get('location'),
+    `http://localhost:6100/api/auth/google?returnTo=${encodeURIComponent('http://localhost:6300/api/auth/callback')}`,
+  );
+});

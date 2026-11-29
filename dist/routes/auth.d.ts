@@ -70,6 +70,12 @@ export interface AuthRoutesConfig {
      * Optional fetch implementation (injectable for tests; defaults to globalThis.fetch).
      */
     fetchFn?: typeof fetch;
+    /**
+     * If set, only this user id is admitted on /me, /refresh, and /callback.
+     * Single-user services can pass this so valid Hub JWTs for other users
+     * are treated as unauthenticated.
+     */
+    ownerUserId?: string;
 }
 /**
  * Create auth routes that proxy to Hub

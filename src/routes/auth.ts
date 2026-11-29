@@ -87,6 +87,35 @@ export interface AuthRoutesConfig {
    * Optional fetch implementation (injectable for tests; defaults to globalThis.fetch).
    */
   fetchFn?: typeof fetch;
+
+  /**
+   * If set, only this user id is admitted on /me, /refresh, and /callback.
+   * Single-user services can pass this so valid Hub JWTs for other users
+   * are treated as unauthenticated.
+   */
+  ownerUserId?: string;
+}
+
+function isValidReturnTo(raw: string, isProduction: boolean): boolean {
+  if (!raw || /[\r\n\0]/.test(raw)) return false;
+  // Allow relative paths starting with '/' (but not protocol-relative '//' or '/\')
+  if (raw.startsWith('/')) {
+    return !raw.startsWith('//') && !raw.startsWith('/\\');
+  }
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password) return false;
+    const host = url.hostname.toLowerCase();
+    if (url.protocol === 'https:') {
+      return host === 'dodekatloi.com' || host.endsWith('.dodekatloi.com');
+    }
+    if (!isProduction && url.protocol === 'http:') {
+      return host === 'localhost' || host === '127.0.0.1';
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 interface HubRefreshResponse {
@@ -142,6 +171,7 @@ export function createAuthRoutes(config: AuthRoutesConfig) {
     refreshCookieMaxAge = DEFAULT_REFRESH_MAX_AGE,
     refreshTimeoutMs = 5000,
     fetchFn = globalThis.fetch,
+    ownerUserId,
   } = config;
 
   // Validate config at creation time (fail fast)
@@ -220,12 +250,15 @@ export function createAuthRoutes(config: AuthRoutesConfig) {
       }
 
       // Verify the minted access JWT with our shared secret before trusting it
-      let verifiedUser: AuthUser;
+      let verifiedUser: AuthUser & { token_use?: string };
       try {
         verifiedUser = jwt.verify(data.accessToken, jwtSecret, {
           algorithms: ['HS256'],
-        }) as AuthUser;
+        }) as AuthUser & { token_use?: string };
       } catch {
+        return { ok: false, reason: 'error' };
+      }
+      if (verifiedUser.token_use === 'agent' || (ownerUserId && verifiedUser.id !== ownerUserId)) {
         return { ok: false, reason: 'error' };
       }
 
@@ -277,7 +310,17 @@ export function createAuthRoutes(config: AuthRoutesConfig) {
         // SECURITY: Algorithm hardcoded to prevent confusion attacks
         const user = jwt.verify(token, jwtSecret, {
           algorithms: ['HS256'],
-        }) as AuthUser;
+        }) as AuthUser & { token_use?: string };
+
+        // SECURITY: Agent tokens are never valid user sessions, and single-user
+        // services may restrict admission via ownerUserId.
+        if (user.token_use === 'agent' || (ownerUserId && user.id !== ownerUserId)) {
+          return c.json({
+            authenticated: false,
+            user: null,
+            loginUrl,
+          });
+        }
 
         return c.json({ authenticated: true, user });
       } catch {
@@ -332,7 +375,10 @@ export function createAuthRoutes(config: AuthRoutesConfig) {
    * Accepts optional returnTo query param for post-login redirect
    */
   app.get('/login', (c) => {
-    const returnTo = c.req.query('returnTo') || callbackUrl;
+    const requestedReturnTo = c.req.query('returnTo');
+    const returnTo = requestedReturnTo && isValidReturnTo(requestedReturnTo, isProduction)
+      ? requestedReturnTo
+      : callbackUrl;
     return c.redirect(`${hubAuthUrl}?returnTo=${encodeURIComponent(returnTo)}`);
   });
 
@@ -354,9 +400,13 @@ export function createAuthRoutes(config: AuthRoutesConfig) {
     }
 
     try {
-      jwt.verify(token, jwtSecret, {
+      const decoded = jwt.verify(token, jwtSecret, {
         algorithms: ['HS256'],
-      });
+      }) as AuthUser & { token_use?: string };
+
+      if (decoded.token_use === 'agent' || (ownerUserId && decoded.id !== ownerUserId)) {
+        return c.redirect(`${frontendUrl}?error=invalid_token`);
+      }
 
       // Refresh local cookie
       setCookie(c, 'auth_token', token, {
