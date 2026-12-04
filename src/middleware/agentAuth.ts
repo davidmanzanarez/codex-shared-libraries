@@ -42,8 +42,15 @@ export interface AgentTokenClaims extends AuthUser {
 }
 
 export interface AgentAuthMiddlewareConfig {
-  /** JWT secret — MUST match the secret the Hub signs with. */
+  /** JWT secret — MUST match the secret the Hub signs with. May be '' when `verifyToken` is set. */
   jwtSecret: string;
+  /**
+   * Opt-in: verify the bearer token with this function instead of HS256 +
+   * jwtSecret. It receives this middleware's `audience` and must enforce it
+   * (`hubAgentTokenVerifier(createHubTokenVerifier({...}))` does); the
+   * audience, token_use, owner and scope checks below run on its result too.
+   */
+  verifyToken?: (token: string, audience: string) => Promise<Record<string, unknown>> | Record<string, unknown>;
   /**
    * The only user id admitted. Required: agent tokens always act on behalf
    * of the owner, and a token for anyone else is rejected outright.
@@ -77,9 +84,9 @@ export interface AgentAuthMiddleware {
  * ```
  */
 export function createAgentAuthMiddleware(config: AgentAuthMiddlewareConfig): AgentAuthMiddleware {
-  const { jwtSecret, ownerUserId, audience, requiredScope } = config;
+  const { jwtSecret, ownerUserId, audience, requiredScope, verifyToken } = config;
 
-  if (!jwtSecret) throw new Error('AgentAuthMiddleware: jwtSecret is required');
+  if (!jwtSecret && !verifyToken) throw new Error('AgentAuthMiddleware: jwtSecret is required');
   if (!ownerUserId) throw new Error('AgentAuthMiddleware: ownerUserId is required — agent endpoints must not run without owner admission');
   if (!audience) throw new Error('AgentAuthMiddleware: audience is required');
   if (!requiredScope) throw new Error('AgentAuthMiddleware: requiredScope is required');
@@ -94,12 +101,21 @@ export function createAgentAuthMiddleware(config: AgentAuthMiddlewareConfig): Ag
 
     let claims: AgentTokenClaims;
     try {
-      // SECURITY: algorithm hardcoded; audience verified by the library so a
-      // token minted for another service fails before any custom checks run.
-      claims = jwt.verify(token, jwtSecret, {
-        algorithms: ['HS256'],
-        audience,
-      }) as AgentTokenClaims;
+      if (verifyToken) {
+        claims = (await verifyToken(token, audience)) as unknown as AgentTokenClaims;
+        // Defense in depth: the audience must be present and ours whatever the verifier did.
+        const aud = (claims as { aud?: unknown }).aud;
+        if (!(Array.isArray(aud) ? aud.includes(audience) : aud === audience)) {
+          return c.json({ error: 'Invalid token' }, 401);
+        }
+      } else {
+        // SECURITY: algorithm hardcoded; audience verified by the library so a
+        // token minted for another service fails before any custom checks run.
+        claims = jwt.verify(token, jwtSecret, {
+          algorithms: ['HS256'],
+          audience,
+        }) as AgentTokenClaims;
+      }
     } catch {
       return c.json({ error: 'Invalid token' }, 401);
     }

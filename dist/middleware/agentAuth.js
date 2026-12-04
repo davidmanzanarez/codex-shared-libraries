@@ -14,8 +14,8 @@ import jwt from 'jsonwebtoken';
  * ```
  */
 export function createAgentAuthMiddleware(config) {
-    const { jwtSecret, ownerUserId, audience, requiredScope } = config;
-    if (!jwtSecret)
+    const { jwtSecret, ownerUserId, audience, requiredScope, verifyToken } = config;
+    if (!jwtSecret && !verifyToken)
         throw new Error('AgentAuthMiddleware: jwtSecret is required');
     if (!ownerUserId)
         throw new Error('AgentAuthMiddleware: ownerUserId is required — agent endpoints must not run without owner admission');
@@ -31,12 +31,22 @@ export function createAgentAuthMiddleware(config) {
         }
         let claims;
         try {
-            // SECURITY: algorithm hardcoded; audience verified by the library so a
-            // token minted for another service fails before any custom checks run.
-            claims = jwt.verify(token, jwtSecret, {
-                algorithms: ['HS256'],
-                audience,
-            });
+            if (verifyToken) {
+                claims = (await verifyToken(token, audience));
+                // Defense in depth: the audience must be present and ours whatever the verifier did.
+                const aud = claims.aud;
+                if (!(Array.isArray(aud) ? aud.includes(audience) : aud === audience)) {
+                    return c.json({ error: 'Invalid token' }, 401);
+                }
+            }
+            else {
+                // SECURITY: algorithm hardcoded; audience verified by the library so a
+                // token minted for another service fails before any custom checks run.
+                claims = jwt.verify(token, jwtSecret, {
+                    algorithms: ['HS256'],
+                    audience,
+                });
+            }
         }
         catch {
             return c.json({ error: 'Invalid token' }, 401);

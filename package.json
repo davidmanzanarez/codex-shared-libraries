@@ -1,6 +1,6 @@
 {
   "name": "@codex/shared",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Shared utilities, middleware, and types for web services",
   "type": "module",
   "main": "dist/index.js",
@@ -25,6 +25,10 @@
     "./routes": {
       "import": "./dist/routes/index.js",
       "types": "./dist/routes/index.d.ts"
+    },
+    "./tokens": {
+      "import": "./dist/tokens/index.js",
+      "types": "./dist/tokens/index.d.ts"
     },
     "./node": {
       "import": "./dist/node/index.js",

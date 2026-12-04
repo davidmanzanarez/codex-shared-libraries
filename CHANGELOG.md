@@ -3,6 +3,43 @@
 All notable changes to this package. Consumers pin a commit or tag, so a
 line here describes what a bump brings, not what is already deployed.
 
+## 0.3.0 - 2026-12-04
+
+Asymmetric hub tokens. Purely additive for the token API: every new
+behavior is behind a new export or a new option, and a service that bumps
+without using them keeps HS256 + `jwtSecret` exactly as before. See
+`docs/AUTH-KEYS.md`.
+
+### Added
+- `@codex/shared/tokens` (also re-exported from the root):
+  `createHubTokenVerifier`, `createHubKeySet`, `hubSessionTokenVerifier`,
+  `hubAgentTokenVerifier`, `HubTokenError`, `loadServiceTokenKey` (per-service
+  ES384 key kept in the service's own storage), `peekJwtHeader`,
+  `es384PublicJwk`, `jwkThumbprint`, `parseJwkSet`, `HUB_JWKS_PATH`.
+- Option `verifyToken` on `createAuthMiddleware`, `createAuthRoutes` and
+  `createAgentAuthMiddleware`. When set, `jwtSecret` may be `''`; the
+  agent-token, owner, audience and scope checks still run on its result.
+- Tests for the verification rule (good path, unknown kid, wrong iss/aud,
+  expiry, algorithm confusion, `alg: none`, legacy on/off), the key-set
+  client (refresh on unknown kid, hub down with and without a cached set,
+  timeout, static override) and the per-service key.
+
+### Changed (unreleased commits after 0.2.1, first shipped by this version)
+A consumer bumping from 0.2.1 also gets these `createAuthRoutes` changes
+(they are not opt-in):
+- `GET /login` only forwards a `returnTo` that is a relative path, an
+  `https` URL on the suite's own domain, or (outside production) an `http`
+  localhost URL; anything else falls back to the service callback.
+- `GET /me` and `GET /callback` treat an agent token in the cookie as no
+  session (`authenticated: false`, `?error=invalid_token`).
+- `POST /logout` also deletes the refresh cookie (`ddk_refresh`, path
+  `/api/auth`) when the request carries one.
+- Opt-in (`hubInternalUrl` + `hubSecret`): `POST /refresh`, transparent
+  refresh inside `GET /me`, hub-side revocation on logout; option
+  `ownerUserId`.
+- Dev dependencies: hono 4.13.18, @hono/node-server 2.1.8; CI on Node 24,
+  actions pinned by SHA.
+
 ## 0.2.1 - 2026-09-23
 
 Fixes from an external review of 0.2.0.

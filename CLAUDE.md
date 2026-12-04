@@ -51,6 +51,7 @@ Plus:
 - `metricsLogger` + `createMetricsStore` + `createMetricsRoutes` - ring buffer, aggregates, bot/suspicious flags, `resolveIP`, `skip`
 - `getClientIP(c, { socketAddress })`, `isInternalRequest`, `normalizeIP`, `safeEqual`
 - `@codex/shared/node` - `nodeSocketAddress` (the only file touching `@hono/node-server`, an optional peer)
+- `@codex/shared/tokens` (0.3.0) - hub ES384 token verifier, hub key-set client, per-service signing key; opt-in `verifyToken` on the three auth factories. Contract and rollout: `docs/AUTH-KEYS.md`
 - Types: `AuthUser`, `AgentTokenClaims`, `RequestMetric`, `AggregatedStats`, `HealthCheckResponse`, `HubSummaryResponse`
 
 The README carries usage for each; keep the two in sync.
@@ -63,6 +64,7 @@ The README carries usage for each; keep the two in sync.
 src/
   middleware/   auth, agentAuth, serviceAuth, rateLimit, metrics
   routes/       auth, metrics
+  tokens/       hub token verifier, hub key set, per-service key, JWK helpers
   types/        auth, metrics, hub
   utils/        ip, secrets
   node/         nodeSocketAddress (subpath entry point)

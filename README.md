@@ -174,6 +174,32 @@ The hub-proxy endpoints a service mounts under `/api/auth`:
 Options: `cookieDomain` for cross-subdomain sessions, `cookieMaxAge`
 (default 7 days), `isProduction` (default from `NODE_ENV`).
 
+### Hub-issued tokens (`@codex/shared/tokens`, 0.3.0)
+
+For a hub that signs with a private ES384 key and services that hold only
+its public key. Full contract, service changes, rollout and key rotation:
+[`docs/AUTH-KEYS.md`](docs/AUTH-KEYS.md).
+
+- `createHubTokenVerifier({ issuer, keySet?, legacySecret?, acceptLegacyHs256? })`
+  returns `{ verify(token, { audience }) }`. ES384 tokens need a `kid` from
+  the hub's key set, the issuer and the caller's audience; legacy HS256
+  tokens pass only while legacy acceptance is on (env `ACCEPT_LEGACY_HS256`,
+  default on) and a legacy secret is given. Anything else is rejected with a
+  `HubTokenError` carrying a `code`.
+- `createHubKeySet({ hubUrl?, staticJwks? })`: the hub's public keys from
+  `${HUB_URL}/.well-known/jwks.json` (cached; refreshed on an unknown `kid`
+  at most once a minute; last good set kept when the hub is down; 3 s
+  timeout; never throws) or from a static `HUB_JWT_PUBLIC_KEYS` JWKS.
+- `hubSessionTokenVerifier(verifier, audience)` / `hubAgentTokenVerifier(verifier)`:
+  adapters for the new opt-in `verifyToken` option of `createAuthMiddleware`,
+  `createAuthRoutes` and `createAgentAuthMiddleware`. Without that option
+  those factories behave exactly as in 0.2.x (HS256 + `jwtSecret`).
+- `loadServiceTokenKey({ service, store })`: a service's own ES384 key pair,
+  generated on first start and kept in the service's storage through a
+  get/set-by-name interface, for tokens only that service mints and accepts
+  (`iss` = `aud` = the service).
+- `peekJwtHeader`, `es384PublicJwk`, `jwkThumbprint`, `parseJwkSet`.
+
 ### `createMetricsRoutes(options)`
 
 Owner-only `GET /summary`, `/recent`, `/suspicious`, `/ip/:ip`, `/status`
@@ -204,7 +230,7 @@ server adapter.
 optional `trend`).
 
 Subpath imports mirror the source layout: `@codex/shared/middleware`,
-`/routes`, `/types`, `/utils`, `/node`.
+`/routes`, `/types`, `/utils`, `/tokens`, `/node`.
 
 ## Trust model
 

@@ -22,8 +22,20 @@ export interface AuthMiddlewareConfig {
   /**
    * JWT secret for verifying tokens
    * MUST match the secret used by Hub to sign tokens
+   * May be '' when `verifyToken` is set (it is then not used here).
    */
   jwtSecret: string;
+
+  /**
+   * Opt-in: verify the cookie with this function instead of HS256 + jwtSecret.
+   * Resolve (or return) the claims of a valid token; throw/reject otherwise.
+   * Claims without a string `id` are treated as invalid.
+   * Typically `hubSessionTokenVerifier(createHubTokenVerifier({...}), audience)`
+   * (ES384 from the Hub's key set, legacy HS256 during the migration), or a
+   * service function that also accepts its own native-app tokens.
+   * The agent-token and owner checks below still apply to its result.
+   */
+  verifyToken?: (token: string) => Promise<Record<string, unknown>> | Record<string, unknown>;
 
   /**
    * Public-facing Hub URL for login redirects
@@ -86,10 +98,10 @@ export interface AuthMiddleware {
  * ```
  */
 export function createAuthMiddleware(config: AuthMiddlewareConfig): AuthMiddleware {
-  const { jwtSecret, hubPublicUrl, frontendUrl, ownerUserId } = config;
+  const { jwtSecret, hubPublicUrl, frontendUrl, ownerUserId, verifyToken } = config;
 
   // Validate config at creation time (fail fast)
-  if (!jwtSecret) {
+  if (!jwtSecret && !verifyToken) {
     throw new Error('AuthMiddleware: jwtSecret is required');
   }
   if (!hubPublicUrl) {
@@ -101,6 +113,19 @@ export function createAuthMiddleware(config: AuthMiddlewareConfig): AuthMiddlewa
 
   // Login URL uses public Hub URL (never internal Docker URLs)
   const loginUrl = `${hubPublicUrl}/api/auth/google`;
+
+  // Default (no verifyToken): exactly the pre-0.3.0 behavior, HS256 + jwtSecret.
+  // SECURITY: Algorithm is hardcoded to prevent algorithm confusion attacks
+  const verify = async (token: string): Promise<AuthUser & { token_use?: string }> => {
+    if (verifyToken) {
+      const claims = await verifyToken(token);
+      if (!claims || typeof claims !== 'object' || typeof claims.id !== 'string') throw new Error('invalid claims');
+      return claims as unknown as AuthUser & { token_use?: string };
+    }
+    return jwt.verify(token, jwtSecret, {
+      algorithms: ['HS256'],
+    }) as AuthUser & { token_use?: string };
+  };
 
   /**
    * Middleware that requires authentication
@@ -119,10 +144,7 @@ export function createAuthMiddleware(config: AuthMiddlewareConfig): AuthMiddlewa
     }
 
     try {
-      // SECURITY: Algorithm is hardcoded to prevent algorithm confusion attacks
-      const user = jwt.verify(token, jwtSecret, {
-        algorithms: ['HS256'],
-      }) as AuthUser & { token_use?: string };
+      const user = await verify(token);
       // SECURITY: agent tokens (token_use: 'agent') are never valid as a user
       // session — they authenticate only via createAgentAuthMiddleware on the
       // routes scoped to them. Each token type opens exactly one kind of door.
@@ -154,10 +176,8 @@ export function createAuthMiddleware(config: AuthMiddlewareConfig): AuthMiddlewa
 
     if (token) {
       try {
-        // SECURITY: Same algorithm restriction as requireAuth
-        const user = jwt.verify(token, jwtSecret, {
-          algorithms: ['HS256'],
-        }) as AuthUser & { token_use?: string };
+        // SECURITY: Same verification as requireAuth
+        const user = await verify(token);
         // Same rules as requireAuth: agent tokens and non-owner tokens are
         // treated as anonymous rather than authenticated.
         if (user.token_use !== 'agent' && (!ownerUserId || user.id === ownerUserId)) {

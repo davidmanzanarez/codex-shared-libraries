@@ -41,8 +41,15 @@ export interface AgentTokenClaims extends AuthUser {
     grant_id?: string;
 }
 export interface AgentAuthMiddlewareConfig {
-    /** JWT secret — MUST match the secret the Hub signs with. */
+    /** JWT secret — MUST match the secret the Hub signs with. May be '' when `verifyToken` is set. */
     jwtSecret: string;
+    /**
+     * Opt-in: verify the bearer token with this function instead of HS256 +
+     * jwtSecret. It receives this middleware's `audience` and must enforce it
+     * (`hubAgentTokenVerifier(createHubTokenVerifier({...}))` does); the
+     * audience, token_use, owner and scope checks below run on its result too.
+     */
+    verifyToken?: (token: string, audience: string) => Promise<Record<string, unknown>> | Record<string, unknown>;
     /**
      * The only user id admitted. Required: agent tokens always act on behalf
      * of the owner, and a token for anyone else is rejected outright.

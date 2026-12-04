@@ -15,9 +15,9 @@ import jwt from 'jsonwebtoken';
  * ```
  */
 export function createAuthMiddleware(config) {
-    const { jwtSecret, hubPublicUrl, frontendUrl, ownerUserId } = config;
+    const { jwtSecret, hubPublicUrl, frontendUrl, ownerUserId, verifyToken } = config;
     // Validate config at creation time (fail fast)
-    if (!jwtSecret) {
+    if (!jwtSecret && !verifyToken) {
         throw new Error('AuthMiddleware: jwtSecret is required');
     }
     if (!hubPublicUrl) {
@@ -28,6 +28,19 @@ export function createAuthMiddleware(config) {
     }
     // Login URL uses public Hub URL (never internal Docker URLs)
     const loginUrl = `${hubPublicUrl}/api/auth/google`;
+    // Default (no verifyToken): exactly the pre-0.3.0 behavior, HS256 + jwtSecret.
+    // SECURITY: Algorithm is hardcoded to prevent algorithm confusion attacks
+    const verify = async (token) => {
+        if (verifyToken) {
+            const claims = await verifyToken(token);
+            if (!claims || typeof claims !== 'object' || typeof claims.id !== 'string')
+                throw new Error('invalid claims');
+            return claims;
+        }
+        return jwt.verify(token, jwtSecret, {
+            algorithms: ['HS256'],
+        });
+    };
     /**
      * Middleware that requires authentication
      */
@@ -43,10 +56,7 @@ export function createAuthMiddleware(config) {
             return c.redirect(`${loginUrl}?returnTo=${returnTo}`);
         }
         try {
-            // SECURITY: Algorithm is hardcoded to prevent algorithm confusion attacks
-            const user = jwt.verify(token, jwtSecret, {
-                algorithms: ['HS256'],
-            });
+            const user = await verify(token);
             // SECURITY: agent tokens (token_use: 'agent') are never valid as a user
             // session — they authenticate only via createAgentAuthMiddleware on the
             // routes scoped to them. Each token type opens exactly one kind of door.
@@ -77,10 +87,8 @@ export function createAuthMiddleware(config) {
         const token = getCookie(c, 'auth_token');
         if (token) {
             try {
-                // SECURITY: Same algorithm restriction as requireAuth
-                const user = jwt.verify(token, jwtSecret, {
-                    algorithms: ['HS256'],
-                });
+                // SECURITY: Same verification as requireAuth
+                const user = await verify(token);
                 // Same rules as requireAuth: agent tokens and non-owner tokens are
                 // treated as anonymous rather than authenticated.
                 if (user.token_use !== 'agent' && (!ownerUserId || user.id === ownerUserId)) {

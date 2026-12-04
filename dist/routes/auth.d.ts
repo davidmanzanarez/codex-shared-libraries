@@ -9,8 +9,15 @@ export interface AuthRoutesConfig {
     /**
      * JWT secret for verifying tokens
      * MUST match the secret used by Hub to sign tokens
+     * May be '' when `verifyToken` is set.
      */
     jwtSecret: string;
+    /**
+     * Opt-in: verify auth_token cookies (and access tokens returned by the Hub's
+     * refresh endpoint) with this function instead of HS256 + jwtSecret. Same
+     * contract as createAuthMiddleware's `verifyToken`.
+     */
+    verifyToken?: (token: string) => Promise<Record<string, unknown>> | Record<string, unknown>;
     /**
      * Hub's public URL for OAuth redirects
      * e.g., 'https://hub.example.com' or 'http://localhost:6100'

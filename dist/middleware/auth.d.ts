@@ -19,8 +19,19 @@ export interface AuthMiddlewareConfig {
     /**
      * JWT secret for verifying tokens
      * MUST match the secret used by Hub to sign tokens
+     * May be '' when `verifyToken` is set (it is then not used here).
      */
     jwtSecret: string;
+    /**
+     * Opt-in: verify the cookie with this function instead of HS256 + jwtSecret.
+     * Resolve (or return) the claims of a valid token; throw/reject otherwise.
+     * Claims without a string `id` are treated as invalid.
+     * Typically `hubSessionTokenVerifier(createHubTokenVerifier({...}), audience)`
+     * (ES384 from the Hub's key set, legacy HS256 during the migration), or a
+     * service function that also accepts its own native-app tokens.
+     * The agent-token and owner checks below still apply to its result.
+     */
+    verifyToken?: (token: string) => Promise<Record<string, unknown>> | Record<string, unknown>;
     /**
      * Public-facing Hub URL for login redirects
      * e.g., 'https://hub.example.com' or 'http://localhost:6100'

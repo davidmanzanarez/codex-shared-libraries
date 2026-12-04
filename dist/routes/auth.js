@@ -59,9 +59,9 @@ function isValidReturnTo(raw, isProduction) {
  */
 export function createAuthRoutes(config) {
     const { jwtSecret, hubPublicUrl, selfUrl, frontendUrl, isProduction = process.env.NODE_ENV === 'production', cookieMaxAge = 60 * 60 * 24 * 7, // 7 days
-    cookieDomain, hubInternalUrl, hubSecret, refreshCookieName = DEFAULT_REFRESH_COOKIE_NAME, refreshCookieMaxAge = DEFAULT_REFRESH_MAX_AGE, refreshTimeoutMs = 5000, fetchFn = globalThis.fetch, ownerUserId, } = config;
+    cookieDomain, hubInternalUrl, hubSecret, refreshCookieName = DEFAULT_REFRESH_COOKIE_NAME, refreshCookieMaxAge = DEFAULT_REFRESH_MAX_AGE, refreshTimeoutMs = 5000, fetchFn = globalThis.fetch, ownerUserId, verifyToken, } = config;
     // Validate config at creation time (fail fast)
-    if (!jwtSecret) {
+    if (!jwtSecret && !verifyToken) {
         throw new Error('AuthRoutes: jwtSecret is required');
     }
     if (!hubPublicUrl) {
@@ -75,6 +75,19 @@ export function createAuthRoutes(config) {
     }
     const hubBase = hubInternalUrl ? hubInternalUrl.replace(/\/$/, '') : undefined;
     const refreshEnabled = Boolean(hubBase && hubSecret);
+    // Default (no verifyToken): HS256 + jwtSecret, unchanged.
+    // SECURITY: Algorithm hardcoded to prevent confusion attacks
+    const verify = async (token) => {
+        if (verifyToken) {
+            const claims = await verifyToken(token);
+            if (!claims || typeof claims !== 'object' || typeof claims.id !== 'string')
+                throw new Error('invalid claims');
+            return claims;
+        }
+        return jwt.verify(token, jwtSecret, {
+            algorithms: ['HS256'],
+        });
+    };
     const app = new Hono();
     // Callback URL for Hub to redirect back to
     const callbackUrl = `${selfUrl}/api/auth/callback`;
@@ -124,12 +137,10 @@ export function createAuthRoutes(config) {
             if (typeof data.accessToken !== 'string' || !data.accessToken) {
                 return { ok: false, reason: 'error' };
             }
-            // Verify the minted access JWT with our shared secret before trusting it
+            // Verify the minted access JWT before trusting it
             let verifiedUser;
             try {
-                verifiedUser = jwt.verify(data.accessToken, jwtSecret, {
-                    algorithms: ['HS256'],
-                });
+                verifiedUser = await verify(data.accessToken);
             }
             catch {
                 return { ok: false, reason: 'error' };
@@ -179,10 +190,7 @@ export function createAuthRoutes(config) {
         let hadInvalidAccessToken = false;
         if (token) {
             try {
-                // SECURITY: Algorithm hardcoded to prevent confusion attacks
-                const user = jwt.verify(token, jwtSecret, {
-                    algorithms: ['HS256'],
-                });
+                const user = await verify(token);
                 // SECURITY: Agent tokens are never valid user sessions, and single-user
                 // services may restrict admission via ownerUserId.
                 if (user.token_use === 'agent' || (ownerUserId && user.id !== ownerUserId)) {
@@ -258,15 +266,13 @@ export function createAuthRoutes(config) {
      * any token query param arriving here is now ignored — only the
      * shared-domain cookie is trusted, and it is refreshed as a local cookie.
      */
-    app.get('/callback', (c) => {
+    app.get('/callback', async (c) => {
         const token = getCookie(c, 'auth_token');
         if (!token) {
             return c.redirect(`${frontendUrl}?error=no_token`);
         }
         try {
-            const decoded = jwt.verify(token, jwtSecret, {
-                algorithms: ['HS256'],
-            });
+            const decoded = await verify(token);
             if (decoded.token_use === 'agent' || (ownerUserId && decoded.id !== ownerUserId)) {
                 return c.redirect(`${frontendUrl}?error=invalid_token`);
             }

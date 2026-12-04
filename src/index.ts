@@ -18,3 +18,6 @@ export * from './middleware/index.js';
 
 // Routes
 export * from './routes/index.js';
+
+// Hub-issued token verification, Hub key set client, per-service signing keys
+export * from './tokens/index.js';

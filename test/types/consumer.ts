@@ -23,6 +23,15 @@ import {
   type HubSummaryResponse,
   type RateLimitConfig,
   type RateLimitOptions,
+  createHubKeySet,
+  createHubTokenVerifier,
+  hubAgentTokenVerifier,
+  hubSessionTokenVerifier,
+  loadServiceTokenKey,
+  peekJwtHeader,
+  type HubTokenClaims,
+  type KeyValueStore,
+  type ServiceTokenKey,
 } from '../../dist/index.js';
 
 declare const c: Context;
@@ -64,3 +73,27 @@ const summary: HubSummaryResponse = {
 };
 
 void [optionalAuth, user, internal, summary];
+
+// 0.3.0 additions (opt-in): Hub token verification, key set, per-service keys
+const hubVerifier = createHubTokenVerifier({
+  issuer: 'https://issuer.example.com',
+  keySet: createHubKeySet({ hubUrl: 'http://hub.example.com' }),
+  legacySecret: 's',
+});
+createAuthMiddleware({
+  jwtSecret: 's', hubPublicUrl: 'h', frontendUrl: 'f', ownerUserId: 'o',
+  verifyToken: hubSessionTokenVerifier(hubVerifier, 'suite'),
+});
+createAgentAuthMiddleware({
+  jwtSecret: '', ownerUserId: 'o', audience: 'a', requiredScope: 'r',
+  verifyToken: hubAgentTokenVerifier(hubVerifier),
+});
+createAuthRoutes({
+  jwtSecret: '', hubPublicUrl: 'h', selfUrl: 'u', frontendUrl: 'f',
+  verifyToken: (token: string) => hubVerifier.verify(token, { audience: 'suite' }),
+});
+const keyStore: KeyValueStore = { get: () => null, set: () => {} };
+void loadServiceTokenKey({ service: 'svc', store: keyStore }).then((k: ServiceTokenKey) => {
+  const claims: HubTokenClaims | null = null;
+  return [k.sign({ id: 'o' }, { expiresInSeconds: 60 }), claims, peekJwtHeader('x')];
+});
