@@ -171,6 +171,15 @@ The hub-proxy endpoints a service mounts under `/api/auth`:
 | `GET /callback` | Reads the shared-domain cookie the hub set, refreshes it locally, redirects to the frontend. A `?token=` query parameter is ignored. |
 | `POST /logout` | Clears the cookie |
 
+The `auth_token` cookie is shared by every service, so `GET /me` deletes it
+only when the token is definitely bad. With a `verifyToken` that reports a
+transient failure (0.3.1: Hub key set unreachable, a `kid` not fetched yet)
+it keeps the cookie and answers `503` with `Retry-After` and
+`{ authenticated: false, user: null, loginUrl, error: 'auth_unavailable' }`;
+`/callback` then redirects with `?error=auth_unavailable`. A legacy HS256
+token refused because the window closed on this service is answered as
+unauthenticated and also kept. Details: `docs/AUTH-KEYS.md`.
+
 Options: `cookieDomain` for cross-subdomain sessions, `cookieMaxAge`
 (default 7 days), `isProduction` (default from `NODE_ENV`).
 
@@ -185,7 +194,13 @@ its public key. Full contract, service changes, rollout and key rotation:
   the hub's key set, the issuer and the caller's audience; legacy HS256
   tokens pass only while legacy acceptance is on (env `ACCEPT_LEGACY_HS256`,
   default on) and a legacy secret is given. Anything else is rejected with a
-  `HubTokenError` carrying a `code`.
+  `HubTokenError` carrying a `code` and (0.3.1) `transient`.
+- `classifyHubTokenFailure(err)` (0.3.1): `'rejected'` (definitely bad: may
+  delete the cookie), `'unavailable'` (`transient: true`: a `kid` this service
+  has not loaded, or no key set; keep the cookie, answer 503) or
+  `'not_accepted'` (`legacy_disabled`: keep the cookie, answer
+  unauthenticated). `createAuthRoutes`, `createAuthMiddleware` and
+  `createAgentAuthMiddleware` apply it to whatever `verifyToken` throws.
 - `createHubKeySet({ hubUrl?, staticJwks? })`: the hub's public keys from
   `${HUB_URL}/.well-known/jwks.json` (cached; refreshed on an unknown `kid`
   at most once a minute; last good set kept when the hub is down; 3 s

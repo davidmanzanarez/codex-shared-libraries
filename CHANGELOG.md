@@ -3,6 +3,45 @@
 All notable changes to this package. Consumers pin a commit or tag, so a
 line here describes what a bump brings, not what is already deployed.
 
+## 0.3.1 - 2026-12-04
+
+A failed verification no longer signs the owner out of the whole suite
+when the token is only unverifiable for the moment. The behavior change is
+limited to consumers that pass `verifyToken` (the Hub verifier); without it,
+every factory behaves as in 0.3.0. Taxonomy and reasoning:
+`docs/AUTH-KEYS.md`, "What a failure may do to the cookie".
+
+### Added
+- `classifyHubTokenFailure(err)` -> `'rejected' | 'unavailable' | 'not_accepted'`
+  and type `HubTokenFailureKind`.
+- `HubTokenError.transient` (and an optional third constructor argument
+  `{ transient }`): `true` for an ES384 token whose `kid` is not in the key
+  set this service holds, or when no key set is loaded. The code stays
+  `unknown_kid`, so code that matches on it is unaffected; the message tells
+  the two apart (`kid not in the Hub key set` / `Hub key set unavailable`).
+
+### Changed
+- `createAuthRoutes` `GET /me`: deletes `auth_token` only for a `rejected`
+  token. An `unavailable` one keeps the cookie and answers `503` with
+  `Retry-After: 5` and `{ authenticated: false, user: null, loginUrl,
+  error: 'auth_unavailable' }`; a `legacy_disabled` one keeps the cookie and
+  answers `authenticated: false` (200).
+- `createAuthRoutes` refresh flow (`GET /me`, `POST /refresh`): the rotated
+  refresh cookie from the Hub is stored even when the new access token does
+  not verify here (the old one is already spent; replaying it later revoked
+  the session). An access token signed with a key not loaded yet is stored
+  too and the answer is 503.
+- `createAuthRoutes` `GET /callback`: `?error=auth_unavailable` instead of
+  `?error=invalid_token` for an `unavailable` token (it never touched the
+  cookie and still does not).
+- `createAuthMiddleware` `requireAuth` and `createAgentAuthMiddleware`:
+  `503` + `Retry-After: 5` for an `unavailable` token instead of 401 or a
+  login redirect (which looped back while the Hub was down).
+- `createHubTokenVerifier`: a token it cannot check (unknown `kid`, no key
+  set) or will not check (`legacy_disabled`) whose unverified `exp` has
+  passed is reported as `expired`, so it is deleted rather than kept. A key
+  set whose `getKey` or `kids` throws counts as not loaded.
+
 ## 0.3.0 - 2026-12-04
 
 Asymmetric hub tokens. Purely additive for the token API: every new

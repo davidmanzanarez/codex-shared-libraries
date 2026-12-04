@@ -16,6 +16,12 @@ export interface AuthRoutesConfig {
      * Opt-in: verify auth_token cookies (and access tokens returned by the Hub's
      * refresh endpoint) with this function instead of HS256 + jwtSecret. Same
      * contract as createAuthMiddleware's `verifyToken`.
+     *
+     * What it throws decides what happens to the suite-wide cookie
+     * (`classifyHubTokenFailure`): only a `rejected` token is deleted. A
+     * transient failure (`transient: true`: Hub key set unreachable, a kid this
+     * service has not fetched yet) keeps the cookie and answers 503; a
+     * `legacy_disabled` token keeps the cookie and answers unauthenticated.
      */
     verifyToken?: (token: string) => Promise<Record<string, unknown>> | Record<string, unknown>;
     /**

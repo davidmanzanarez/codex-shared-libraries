@@ -5,6 +5,9 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import jwt from 'jsonwebtoken';
+import { classifyHubTokenFailure } from '../tokens/hubTokenVerifier.js';
+/** Seconds a client should wait before retrying when tokens cannot be verified right now. */
+const UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
 export const DEFAULT_REFRESH_COOKIE_NAME = 'ddk_refresh';
 export const DEFAULT_REFRESH_MAX_AGE = 60 * 60 * 24 * 365; // 365 days
 function isValidReturnTo(raw, isProduction) {
@@ -137,28 +140,10 @@ export function createAuthRoutes(config) {
             if (typeof data.accessToken !== 'string' || !data.accessToken) {
                 return { ok: false, reason: 'error' };
             }
-            // Verify the minted access JWT before trusting it
-            let verifiedUser;
-            try {
-                verifiedUser = await verify(data.accessToken);
-            }
-            catch {
-                return { ok: false, reason: 'error' };
-            }
-            if (verifiedUser.token_use === 'agent' || (ownerUserId && verifiedUser.id !== ownerUserId)) {
-                return { ok: false, reason: 'error' };
-            }
-            const accessMaxAge = typeof data.expiresIn === 'number' && data.expiresIn > 0
-                ? data.expiresIn
-                : 60 * 60 * 24;
-            setCookie(c, 'auth_token', data.accessToken, {
-                httpOnly: true,
-                secure: isProduction,
-                sameSite: 'Lax',
-                maxAge: accessMaxAge,
-                path: '/',
-                domain: cookieDomain,
-            });
+            // The Hub has rotated the refresh token by now: the one in the request is
+            // spent, and replaying it after the Hub's grace window revokes the whole
+            // session. So the rotated one is stored whatever happens to the access
+            // token below.
             if (typeof data.refreshToken === 'string' && data.refreshToken) {
                 const nextRefreshMaxAge = typeof data.refreshExpiresIn === 'number' && data.refreshExpiresIn > 0
                     ? data.refreshExpiresIn
@@ -172,6 +157,37 @@ export function createAuthRoutes(config) {
                     domain: cookieDomain,
                 });
             }
+            const accessMaxAge = typeof data.expiresIn === 'number' && data.expiresIn > 0
+                ? data.expiresIn
+                : 60 * 60 * 24;
+            const setAccessCookie = () => setCookie(c, 'auth_token', data.accessToken, {
+                httpOnly: true,
+                secure: isProduction,
+                sameSite: 'Lax',
+                maxAge: accessMaxAge,
+                path: '/',
+                domain: cookieDomain,
+            });
+            // Verify the minted access JWT before trusting it
+            let verifiedUser;
+            try {
+                verifiedUser = await verify(data.accessToken);
+            }
+            catch (err) {
+                if (classifyHubTokenFailure(err) === 'unavailable') {
+                    // The Hub's own fresh token, received over the authenticated internal
+                    // channel, signed with a key this service has not loaded yet. It is
+                    // not trusted for this request, but it is stored for the suite: a
+                    // sibling (or this service, once its key set catches up) accepts it.
+                    setAccessCookie();
+                    return { ok: false, reason: 'keys_unavailable' };
+                }
+                return { ok: false, reason: 'error' };
+            }
+            if (verifiedUser.token_use === 'agent' || (ownerUserId && verifiedUser.id !== ownerUserId)) {
+                return { ok: false, reason: 'error' };
+            }
+            setAccessCookie();
             return { ok: true, user: data.user ?? verifiedUser };
         }
         catch {
@@ -187,7 +203,11 @@ export function createAuthRoutes(config) {
     app.get('/me', async (c) => {
         const token = getCookie(c, 'auth_token');
         const loginUrl = `${hubAuthUrl}?returnTo=${encodeURIComponent(callbackUrl)}`;
-        let hadInvalidAccessToken = false;
+        // Set when the access token failed verification: 'rejected' (definitely
+        // bad, may be deleted), 'unavailable' (cannot verify right now) or
+        // 'not_accepted' (this service's policy refuses it; the Hub may not).
+        // Only 'rejected' ever deletes the cookie, which every service shares.
+        let failure = null;
         if (token) {
             try {
                 const user = await verify(token);
@@ -202,22 +222,43 @@ export function createAuthRoutes(config) {
                 }
                 return c.json({ authenticated: true, user });
             }
-            catch {
-                hadInvalidAccessToken = true;
+            catch (err) {
+                failure = classifyHubTokenFailure(err);
             }
         }
+        let unavailable = failure === 'unavailable';
         if (refreshEnabled && getCookie(c, refreshCookieName)) {
             const outcome = await refreshViaHub(c);
             if (outcome.ok) {
                 return c.json({ authenticated: true, user: outcome.user });
             }
-            if (hadInvalidAccessToken && outcome.reason !== 'ended') {
+            if (outcome.reason === 'keys_unavailable') {
+                // refreshViaHub stored the Hub's fresh token; nothing to clear.
+                unavailable = true;
+            }
+            else if (outcome.reason === 'ended') {
+                // The Hub ended the session (and refreshViaHub cleared both cookies):
+                // that is an answer, not an outage.
+                unavailable = false;
+            }
+            else if (failure === 'rejected') {
                 clearAuthCookies(c, false);
             }
         }
-        else if (hadInvalidAccessToken) {
+        else if (failure === 'rejected') {
             // Invalid or expired token - clear it
             clearAuthCookies(c, false);
+        }
+        if (unavailable) {
+            // The cookie may well be valid; this service cannot check it right now
+            // (Hub key set unreachable, or a key it has not fetched yet). Keep it.
+            c.header('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
+            return c.json({
+                authenticated: false,
+                user: null,
+                loginUrl,
+                error: 'auth_unavailable',
+            }, 503);
         }
         return c.json({
             authenticated: false,
@@ -243,6 +284,7 @@ export function createAuthRoutes(config) {
         if (outcome.reason === 'ended') {
             return c.json({ error: 'Session expired' }, 401);
         }
+        c.header('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
         return c.json({ error: 'Auth service unavailable' }, 503);
     });
     /**
@@ -287,7 +329,13 @@ export function createAuthRoutes(config) {
             });
             return c.redirect(frontendUrl);
         }
-        catch {
+        catch (err) {
+            // Never deletes the cookie (it never did). A token this service cannot
+            // verify right now gets its own error so the frontend can say "try
+            // again" instead of "sign in again".
+            if (classifyHubTokenFailure(err) === 'unavailable') {
+                return c.redirect(`${frontendUrl}?error=auth_unavailable`);
+            }
             return c.redirect(`${frontendUrl}?error=invalid_token`);
         }
     });

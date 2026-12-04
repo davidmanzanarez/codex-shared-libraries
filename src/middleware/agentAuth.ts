@@ -22,6 +22,7 @@
 import type { Context, Next, MiddlewareHandler } from 'hono';
 import jwt from 'jsonwebtoken';
 import type { AuthUser } from '../types/auth.js';
+import { classifyHubTokenFailure } from '../tokens/hubTokenVerifier.js';
 
 /**
  * Claims carried by an agent access token, beyond the standard user fields.
@@ -49,6 +50,7 @@ export interface AgentAuthMiddlewareConfig {
    * jwtSecret. It receives this middleware's `audience` and must enforce it
    * (`hubAgentTokenVerifier(createHubTokenVerifier({...}))` does); the
    * audience, token_use, owner and scope checks below run on its result too.
+   * A failure with `transient: true` answers 503 with Retry-After, not 401.
    */
   verifyToken?: (token: string, audience: string) => Promise<Record<string, unknown>> | Record<string, unknown>;
   /**
@@ -116,7 +118,13 @@ export function createAgentAuthMiddleware(config: AgentAuthMiddlewareConfig): Ag
           audience,
         }) as AgentTokenClaims;
       }
-    } catch {
+    } catch (err) {
+      // Cannot verify right now (Hub key set unreachable, a kid not fetched
+      // yet): 503 so the agent retries the same token instead of treating it as bad.
+      if (classifyHubTokenFailure(err) === 'unavailable') {
+        c.header('Retry-After', '5');
+        return c.json({ error: 'Auth unavailable' }, 503);
+      }
       return c.json({ error: 'Invalid token' }, 401);
     }
 

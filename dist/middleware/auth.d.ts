@@ -30,6 +30,9 @@ export interface AuthMiddlewareConfig {
      * (ES384 from the Hub's key set, legacy HS256 during the migration), or a
      * service function that also accepts its own native-app tokens.
      * The agent-token and owner checks below still apply to its result.
+     * A failure with `transient: true` (the token cannot be verified right now,
+     * see `classifyHubTokenFailure`) answers 503 with Retry-After instead of
+     * 401 or a login redirect, which would loop while the Hub is down.
      */
     verifyToken?: (token: string) => Promise<Record<string, unknown>> | Record<string, unknown>;
     /**

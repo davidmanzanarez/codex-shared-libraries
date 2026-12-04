@@ -51,7 +51,7 @@ Plus:
 - `metricsLogger` + `createMetricsStore` + `createMetricsRoutes` - ring buffer, aggregates, bot/suspicious flags, `resolveIP`, `skip`
 - `getClientIP(c, { socketAddress })`, `isInternalRequest`, `normalizeIP`, `safeEqual`
 - `@codex/shared/node` - `nodeSocketAddress` (the only file touching `@hono/node-server`, an optional peer)
-- `@codex/shared/tokens` (0.3.0) - hub ES384 token verifier, hub key-set client, per-service signing key; opt-in `verifyToken` on the three auth factories. Contract and rollout: `docs/AUTH-KEYS.md`
+- `@codex/shared/tokens` (0.3.0) - hub ES384 token verifier, hub key-set client, per-service signing key; opt-in `verifyToken` on the three auth factories; 0.3.1 `classifyHubTokenFailure` decides which verification failures may delete the suite-wide cookie (only `rejected`). Contract and rollout: `docs/AUTH-KEYS.md`
 - Types: `AuthUser`, `AgentTokenClaims`, `RequestMetric`, `AggregatedStats`, `HealthCheckResponse`, `HubSummaryResponse`
 
 The README carries usage for each; keep the two in sync.

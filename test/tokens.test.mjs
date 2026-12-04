@@ -474,7 +474,8 @@ test('createAuthMiddleware with verifyToken: ES384 and legacy cookies pass, agen
   // An agent token never opens the cookie door: wrong audience (401) or token_use (403).
   assert.equal((await app.request('/api/me', cookie(signEs({ aud: 'notes-service', token_use: 'agent' })))).status, 401);
   assert.equal((await app.request('/api/me', cookie(signEs({ token_use: 'agent' })))).status, 403);
-  assert.equal((await app.request('/api/me', cookie(signEs({}, { key: HUB2 })))).status, 401);
+  // A kid the key set does not hold cannot be verified right now: 503, not 401 (0.3.1).
+  assert.equal((await app.request('/api/me', cookie(signEs({}, { key: HUB2 })))).status, 503);
   assert.equal((await app.request('/api/me', cookie(signHs({}, 'wrong')))).status, 401);
 });
 

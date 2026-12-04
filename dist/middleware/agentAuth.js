@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { classifyHubTokenFailure } from '../tokens/hubTokenVerifier.js';
 /**
  * Creates agent-token auth middleware for a service endpoint.
  *
@@ -48,7 +49,13 @@ export function createAgentAuthMiddleware(config) {
                 });
             }
         }
-        catch {
+        catch (err) {
+            // Cannot verify right now (Hub key set unreachable, a kid not fetched
+            // yet): 503 so the agent retries the same token instead of treating it as bad.
+            if (classifyHubTokenFailure(err) === 'unavailable') {
+                c.header('Retry-After', '5');
+                return c.json({ error: 'Auth unavailable' }, 503);
+            }
             return c.json({ error: 'Invalid token' }, 401);
         }
         if (claims.token_use !== 'agent') {

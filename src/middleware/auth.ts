@@ -14,6 +14,7 @@ import type { Context, Next, MiddlewareHandler } from 'hono';
 import { getCookie } from 'hono/cookie';
 import jwt from 'jsonwebtoken';
 import type { AuthUser } from '../types/auth.js';
+import { classifyHubTokenFailure } from '../tokens/hubTokenVerifier.js';
 
 /**
  * Configuration for auth middleware factory
@@ -34,6 +35,9 @@ export interface AuthMiddlewareConfig {
    * (ES384 from the Hub's key set, legacy HS256 during the migration), or a
    * service function that also accepts its own native-app tokens.
    * The agent-token and owner checks below still apply to its result.
+   * A failure with `transient: true` (the token cannot be verified right now,
+   * see `classifyHubTokenFailure`) answers 503 with Retry-After instead of
+   * 401 or a login redirect, which would loop while the Hub is down.
    */
   verifyToken?: (token: string) => Promise<Record<string, unknown>> | Record<string, unknown>;
 
@@ -158,7 +162,17 @@ export function createAuthMiddleware(config: AuthMiddlewareConfig): AuthMiddlewa
       }
       c.set('user', user);
       await next();
-    } catch {
+    } catch (err) {
+      // Cannot verify right now (Hub key set unreachable, a kid this service
+      // has not fetched yet): neither "sign in again" nor a redirect to the Hub,
+      // which would bounce straight back here while the outage lasts.
+      if (classifyHubTokenFailure(err) === 'unavailable') {
+        c.header('Retry-After', '5');
+        if (c.req.path.startsWith('/api/')) {
+          return c.json({ error: 'Auth unavailable' }, 503);
+        }
+        return c.text('Sign-in check unavailable, try again shortly.', 503);
+      }
       // SECURITY: Generic error message, no token details leaked
       if (c.req.path.startsWith('/api/')) {
         return c.json({ error: 'Invalid token', loginUrl }, 401);

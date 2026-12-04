@@ -1,6 +1,6 @@
 # Hub signing keys (asymmetric JWT)
 
-Status: 0.3.0. Placeholder values throughout (`hub.example.com`, the
+Status: 0.3.0; failure handling for the shared cookie: 0.3.1. Placeholder values throughout (`hub.example.com`, the
 audience `suite`, the service `notes`): substitute your own in the service
 code, never in this public repository.
 
@@ -55,6 +55,45 @@ token minted for one purpose cannot be replayed for another.
    `unsupported_alg`, `unknown_kid`, `legacy_disabled`, `wrong_audience`
    (valid signature, wrong audience: answer 403 if you distinguish it),
    `expired`, `invalid`.
+
+   **What a failure may do to the cookie (0.3.1).** The `auth_token` cookie
+   is shared by the whole suite, so a service that deletes it signs the owner
+   out everywhere. `classifyHubTokenFailure(err)` sorts every failure into
+   one of three kinds, and only the first may delete it:
+
+   | Kind | Cases | Cookie | `GET /me` | `requireAuth` / agent |
+   |------|-------|--------|-----------|------------------------|
+   | `rejected` | `malformed`, `unsupported_alg`, ES384 without a `kid`, bad signature under a known key (`invalid`), wrong `iss` (`invalid`), `wrong_audience`, `expired`, `nbf` in the future, HS256 with the wrong secret; any error that is not a `HubTokenError` (the HS256-only path) | deleted | 200, unauthenticated | 401 / login redirect |
+   | `unavailable` | `unknown_kid` with `transient: true`: a `kid` not in the key set this service holds (a rotation it has not fetched yet, or a withdrawn key), or no key set loaded at all (hub down, no `HUB_URL`) | kept | 503 + `Retry-After: 5`, `error: 'auth_unavailable'` | 503 + `Retry-After: 5` |
+   | `not_accepted` | `legacy_disabled`: HS256 while this service has `ACCEPT_LEGACY_HS256=false` (or no legacy secret) | kept | 200, unauthenticated | 401 / login redirect (unchanged) |
+
+   - **Expired beats both "keep" kinds.** For a token the service cannot or
+     will not check, the unverified `exp` is read; once it has passed
+     (same comparison and tolerance as the verified path) the error is
+     `expired` and the cookie is deleted. A token past its `exp` is refused
+     by every verifier, so deleting it never ends a live session. This is
+     also what eventually clears a cookie signed by a withdrawn key on a
+     service without the refresh flow.
+   - **Why legacy HS256 is kept, not deleted.** During a staggered close of
+     the window, one service may have `ACCEPT_LEGACY_HS256=false` while the
+     hub and its siblings still accept the same cookie. Deleting it there
+     would sign the owner out of services that consider it valid. It expires
+     within 24 h on its own (and is deleted then, by the rule above); with the
+     refresh flow, `GET /me` asks the hub for a fresh token, which replaces it.
+   - **Refresh flow.** When `GET /me` or `POST /refresh` exchanges the
+     refresh cookie, the hub has rotated it before the service verifies the
+     new access token, and replaying the old one after the hub's grace window
+     revokes the session. So the rotated refresh cookie is always stored. If
+     the new access token is `unavailable` (signed with a key this service
+     has not loaded), it is stored too, for the suite, and the answer is 503;
+     if it is `rejected`, it is not stored and the answer is 503 as before.
+   - **Misconfiguration.** A service with the wrong `issuer` or session
+     audience sees every token as `rejected` and deletes the cookie on each
+     `GET /me`. That is the "definitely bad" rule working as specified, so
+     check the `[hub-keys]` startup line and one signed-in `/me` after every
+     deploy that touches these values.
+   - A service's own composite verifier can mark a failure transient by
+     throwing any error with `transient: true`.
 6. **Key set for services** (`createHubKeySet`): fetched from
    `${HUB_URL}/.well-known/jwks.json` and cached in memory. An unknown `kid`
    triggers a refresh at most once a minute; a set older than 5 minutes is

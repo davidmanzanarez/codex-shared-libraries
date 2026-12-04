@@ -48,6 +48,7 @@ export interface AgentAuthMiddlewareConfig {
      * jwtSecret. It receives this middleware's `audience` and must enforce it
      * (`hubAgentTokenVerifier(createHubTokenVerifier({...}))` does); the
      * audience, token_use, owner and scope checks below run on its result too.
+     * A failure with `transient: true` answers 503 with Retry-After, not 401.
      */
     verifyToken?: (token: string, audience: string) => Promise<Record<string, unknown>> | Record<string, unknown>;
     /**

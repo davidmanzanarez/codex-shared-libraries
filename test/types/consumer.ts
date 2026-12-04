@@ -29,6 +29,9 @@ import {
   hubSessionTokenVerifier,
   loadServiceTokenKey,
   peekJwtHeader,
+  classifyHubTokenFailure,
+  HubTokenError,
+  type HubTokenFailureKind,
   type HubTokenClaims,
   type KeyValueStore,
   type ServiceTokenKey,
@@ -97,3 +100,9 @@ void loadServiceTokenKey({ service: 'svc', store: keyStore }).then((k: ServiceTo
   const claims: HubTokenClaims | null = null;
   return [k.sign({ id: 'o' }, { expiresInSeconds: 60 }), claims, peekJwtHeader('x')];
 });
+
+// 0.3.1 additions: failure classification for cookie handling
+const kind: HubTokenFailureKind = classifyHubTokenFailure(new HubTokenError('unknown_kid', 'kid not in the Hub key set', { transient: true }));
+const legacyCtor = new HubTokenError('invalid');
+const isTransient: boolean = legacyCtor.transient;
+void [kind, isTransient];

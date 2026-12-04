@@ -1,5 +1,6 @@
 import { getCookie } from 'hono/cookie';
 import jwt from 'jsonwebtoken';
+import { classifyHubTokenFailure } from '../tokens/hubTokenVerifier.js';
 /**
  * Creates auth middleware for a Dodekatloi service
  *
@@ -71,7 +72,17 @@ export function createAuthMiddleware(config) {
             c.set('user', user);
             await next();
         }
-        catch {
+        catch (err) {
+            // Cannot verify right now (Hub key set unreachable, a kid this service
+            // has not fetched yet): neither "sign in again" nor a redirect to the Hub,
+            // which would bounce straight back here while the outage lasts.
+            if (classifyHubTokenFailure(err) === 'unavailable') {
+                c.header('Retry-After', '5');
+                if (c.req.path.startsWith('/api/')) {
+                    return c.json({ error: 'Auth unavailable' }, 503);
+                }
+                return c.text('Sign-in check unavailable, try again shortly.', 503);
+            }
             // SECURITY: Generic error message, no token details leaked
             if (c.req.path.startsWith('/api/')) {
                 return c.json({ error: 'Invalid token', loginUrl }, 401);
