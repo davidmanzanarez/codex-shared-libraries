@@ -40,13 +40,13 @@ credential from exactly one place:
 
 | Principal | Factory | Reads | Rejects |
 |-----------|---------|-------|---------|
-| Browser user | `createAuthMiddleware` | `auth_token` cookie (HS256) | agent tokens, non-owner users when `ownerUserId` is set |
-| Agent | `createAgentAuthMiddleware` | `Authorization: Bearer` (HS256, `token_use: 'agent'`, `aud`, `scope`) | user-session JWTs, wrong audience/scope/owner |
+| Browser user | `createAuthMiddleware` | `auth_token` cookie (HS256, or ES384 via opt-in `verifyToken`) | agent tokens, non-owner users when `ownerUserId` is set |
+| Agent | `createAgentAuthMiddleware` | `Authorization: Bearer` (HS256 or ES384 as above, `token_use: 'agent'`, `aud`, `scope`) | user-session JWTs, wrong audience/scope/owner |
 | Sibling service | `createServiceAuthMiddleware` | `X-Hub-Secret` (constant-time) + `X-User-Id` | missing/wrong secret (401), missing user id (400) |
 
 Plus:
 
-- `createAuthRoutes` - hub-proxy `/me`, `/login`, `/callback` (cookie only, `?token=` ignored), `/logout`
+- `createAuthRoutes` - hub-proxy `/me`, `/login`, `/callback` (cookie only, `?token=` ignored), `/logout`, and with `hubInternalUrl` + `hubSecret` the hub-backed `POST /refresh` (plus auto-refresh in `/me`, revoke on `/logout`)
 - `rateLimiter` + `createRateLimitStore` - sliding window, per-prefix overrides, `resolveIP`, `skip`, `keyGenerator`
 - `metricsLogger` + `createMetricsStore` + `createMetricsRoutes` - ring buffer, aggregates, bot/suspicious flags, `resolveIP`, `skip`
 - `getClientIP(c, { socketAddress })`, `isInternalRequest`, `normalizeIP`, `safeEqual`

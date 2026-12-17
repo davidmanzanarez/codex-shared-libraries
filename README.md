@@ -9,8 +9,8 @@ It standardizes the three kinds of caller such a suite has to tell apart:
 
 | Principal | Credential | Where it is read | Factory |
 |-----------|------------|------------------|---------|
-| Browser user | HS256 JWT issued by the hub | `auth_token` HttpOnly cookie, only | `createAuthMiddleware` |
-| Agent (automation acting for the owner) | Short-lived HS256 JWT with `token_use: 'agent'`, `aud`, `scope` | `Authorization: Bearer`, only | `createAgentAuthMiddleware` |
+| Browser user | JWT issued by the hub: HS256 by default, ES384 through the opt-in `verifyToken` (0.3.0) | `auth_token` HttpOnly cookie, only | `createAuthMiddleware` |
+| Agent (automation acting for the owner) | Short-lived JWT (same two algorithms) with `token_use: 'agent'`, `aud`, `scope` | `Authorization: Bearer`, only | `createAgentAuthMiddleware` |
 | Sibling service | Shared secret over the private network | `X-Hub-Secret` + `X-User-Id` headers | `createServiceAuthMiddleware` |
 
 Each credential opens exactly one kind of door: a user cookie presented as a
@@ -116,8 +116,9 @@ app.route('/api/metrics', createMetricsRoutes({
 ### `createAuthMiddleware(config)`
 
 Cookie-JWT middleware for browser users. Reads `auth_token` only (never a
-header or query string), verifies with HS256 only, and rejects agent tokens
-outright. With `ownerUserId` set, any other valid suite user gets 403; every
+header or query string), verifies with HS256 only unless a `verifyToken` is
+given (then that verifier decides, see Hub-issued tokens), and rejects agent
+tokens outright. With `ownerUserId` set, any other valid suite user gets 403; every
 single-user service should set it.
 
 Returns `{ requireAuth, optionalAuth, getUser }`. `requireAuth` answers API
@@ -166,10 +167,16 @@ The hub-proxy endpoints a service mounts under `/api/auth`:
 
 | Endpoint | Behavior |
 |----------|----------|
-| `GET /me` | `{ authenticated, user }` or `{ authenticated: false, loginUrl }`; clears an invalid cookie |
-| `GET /login` | Redirect to the hub's OAuth entry with `returnTo` |
+| `GET /me` | `{ authenticated, user }` or `{ authenticated: false, loginUrl }`; clears an invalid cookie. With hub refresh configured, a missing or expired `auth_token` plus a refresh cookie is exchanged at the hub first |
+| `POST /refresh` | With hub refresh configured: exchanges the refresh cookie at the hub for a fresh `auth_token` (501 when not configured) |
+| `GET /login` | Redirect to the hub's OAuth entry (`<hubPublicUrl>/api/auth/google`) with `returnTo` |
 | `GET /callback` | Reads the shared-domain cookie the hub set, refreshes it locally, redirects to the frontend. A `?token=` query parameter is ignored. |
-| `POST /logout` | Clears the cookie |
+| `POST /logout` | Clears the cookies, and with hub refresh configured revokes the refresh session at the hub (best effort) |
+
+Hub refresh is configured by `hubInternalUrl` + `hubSecret`: the service then calls the hub's
+`POST /api/internal/sessions/refresh` and `/revoke` over the private network with `X-Hub-Secret`.
+It only works where the browser sends the refresh cookie to the service (a hub that sets it
+host-only keeps it to itself).
 
 The `auth_token` cookie is shared by every service, so `GET /me` deletes it
 only when the token is definitely bad. With a `verifyToken` that reports a
